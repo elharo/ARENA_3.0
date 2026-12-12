@@ -34,8 +34,8 @@ import requests
 import torch as t
 from datasets import load_dataset
 from huggingface_hub import hf_hub_download
-from IPython.display import HTML, IFrame, Markdown, display
-from jaxtyping import Float, Int
+from IPython.display import HTML, IFrame, display
+from jaxtyping import Float, Int, Real
 from openai import OpenAI
 from rich import print as rprint
 from rich.table import Table
@@ -43,11 +43,11 @@ from sae_lens import (
     SAE,
     ActivationsStore,
     GatedTrainingSAEConfig,
-    HookedSAETransformer,
     LanguageModelSAERunnerConfig,
     LoggingConfig,
     LanguageModelSAETrainingRunner,
     upload_saes_to_huggingface,
+    SAETransformerBridge,
 )
 from sae_lens.loading.pretrained_saes_directory import get_pretrained_saes_directory
 from sae_vis import SaeVisConfig, SaeVisData, SaeVisLayoutConfig
@@ -56,7 +56,7 @@ from torch import Tensor
 from tqdm.auto import tqdm
 from transformer_lens import ActivationCache
 from transformer_lens.hook_points import HookPoint
-from transformer_lens.utils import get_act_name, test_prompt
+from transformer_lens.utilities import get_act_name, test_prompt
 
 device = t.device("mps" if t.backends.mps.is_available() else "cuda" if t.cuda.is_available() else "cpu")
 
@@ -74,19 +74,6 @@ MAIN = __name__ == "__main__"
 LOW_GPU_MEM = not t.cuda.is_available() or t.cuda.get_device_properties(0).total_memory / (1024**3) < 28
 print(f"{LOW_GPU_MEM=}" + (": gemma-2b-it in bfloat16, smaller sae_vis batches" if LOW_GPU_MEM else ""))
 
-# %%
-metadata_rows = [
-    [data.model, data.release, data.repo_id, len(data.saes_map)] for data in get_pretrained_saes_directory().values()
-]
-
-# Print all SAE releases, sorted by base model
-print(
-    tabulate(
-        sorted(metadata_rows, key=lambda x: x[0]),
-        headers=["model", "release", "repo_id", "n_saes"],
-        tablefmt="simple_outline",
-    )
-)
 
 # %%
 def format_value(value):
@@ -117,7 +104,8 @@ print(
 # %%
 t.set_grad_enabled(False)
 
-gpt2: HookedSAETransformer = HookedSAETransformer.from_pretrained("gpt2-small", device=device)
+gpt2 = SAETransformerBridge.boot_transformers("gpt2", device=device)
+gpt2.enable_compatibility_mode()
 
 gpt2_sae = SAE.from_pretrained(
     release="gpt2-small-res-jb",

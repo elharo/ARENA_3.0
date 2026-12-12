@@ -12,7 +12,12 @@ from torch import Tensor
 # Make sure exercises are in the path
 chapter = "chapter0_fundamentals"
 section = "part0_prereqs"
-root_dir = next(p for p in Path.cwd().parents if (p / chapter).exists())
+anchor = Path(__file__).resolve() if "__file__" in globals() else Path.cwd().resolve()
+root_dir = next(
+    (p for p in [anchor, *anchor.parents] if (p / chapter / "exercises").is_dir()),
+    None,
+)
+
 exercises_dir = root_dir / chapter / "exercises"
 section_dir = exercises_dir / section
 if str(exercises_dir) not in sys.path:
