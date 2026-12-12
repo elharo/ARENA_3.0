@@ -193,19 +193,15 @@ def cos_sim_matrix(matrix: Tensor) -> Tensor:
 
     matrix: shape (m, n)
     """
-    m, n = matrix.shape
-    print(m, n)
     normalized = normalize_rows(matrix)
-    print(normalized)
+    cos_sim = normalized @ normalized.T  
 
-    
-    return normalized
+    return cos_sim
 
 
 tests.test_cos_sim_matrix(cos_sim_matrix)
 
 # %%
-#D 
 
 def sample_distribution(probs: Tensor, n: int) -> Tensor:
     """Return n random samples from probs, where probs is a normalized probability distribution.
