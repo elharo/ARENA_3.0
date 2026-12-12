@@ -268,15 +268,22 @@ import einops
 import numpy as np
 import plotly.express as px
 import torch as t
-from IPython.display import HTML, display
+from IPython.display import HTML
 from jaxtyping import Bool, Float, Int
 from rich import print as rprint
 from rich.table import Column, Table
 from torch import Tensor
 from tqdm.auto import tqdm
-from transformer_lens import ActivationCache, HookedTransformer, utils
-from transformer_lens.components import MLP, Embed, LayerNorm, Unembed
+from transformer_lens import ActivationCache
+from transformer_lens import utilities as utils
 from transformer_lens.hook_points import HookPoint
+from transformer_lens.model_bridge import TransformerBridge
+from transformer_lens.model_bridge.generalized_components import (
+    EmbeddingBridge,
+    MLPBridge,
+    NormalizationBridge,
+    UnembeddingBridge,
+)
 
 t.set_grad_enabled(False)
 device = t.device("mps" if t.backends.mps.is_available() else "cuda" if t.cuda.is_available() else "cpu")
@@ -284,6 +291,10 @@ device = t.device("mps" if t.backends.mps.is_available() else "cuda" if t.cuda.i
 import part41_indirect_object_identification.tests as tests
 from arena_lib.plot import bar, imshow, line, scatter
 from arena_lib.circuits_vis import attention_patterns
+from arena_lib.notebook import display
+from arena_lib.tl_speedups import use_batched_patching
+
+use_batched_patching()  # TransformerLens's activation patching, several patches per forward pass (same results, faster)
 
 MAIN = __name__ == "__main__"
 
@@ -308,15 +319,16 @@ r'''
 # ! TAGS: []
 
 r'''
-The first step is to load in our model, GPT-2 Small, a 12 layer and 124M parameter (85M non-embedding) transformer with `HookedTransformer.from_pretrained`. The various flags are simplifications that preserve the model's output but simplify its internals.
+The first step is to load in our model, GPT-2 Small, a 12 layer and 124M parameter (85M non-embedding) transformer, using `TransformerBridge.boot_transformers` followed by `enable_compatibility_mode`. The various flags are simplifications that preserve the model's output but simplify its internals.
 '''
 
 # ! CELL TYPE: code
 # ! FILTERS: []
 # ! TAGS: [main]
 
-model = HookedTransformer.from_pretrained(
-    "gpt2-small",
+model = TransformerBridge.boot_transformers("gpt2", device=device)
+# the weight-processing options are passed to `enable_compatibility_mode`
+model.enable_compatibility_mode(
     center_unembed=True,
     center_writing_weights=True,
     fold_ln=True,
@@ -422,7 +434,7 @@ We'll run the model on 4 instances of this task, each prompt given twice - one w
 
 We want models that can take in arbitrary text, but models need to have a fixed vocabulary. So the solution is to define a vocabulary of **tokens** and to deterministically break up arbitrary text into tokens. Tokens are, essentially, subwords, and are determined by finding the most frequent substrings - this means that tokens vary a lot in length and frequency!
 
-Tokens are a *massive* headache and are one of the most annoying things about reverse engineering language models... Different names will be different numbers of tokens, different prompts will have the relevant tokens at different positions, different prompts will have different total numbers of tokens, etc. Language models often devote significant amounts of parameters in early layers to convert inputs from tokens to a more sensible internal format (and do the reverse in later layers). You really, really want to avoid needing to think about tokenization wherever possible when doing exploratory analysis (though, of course, it's relevant later when trying to flesh out your analysis and make it rigorous!). HookedTransformer comes with several helper methods to deal with tokens: `to_tokens, to_string, to_str_tokens, to_single_token, get_token_position`
+Tokens are a *massive* headache and are one of the most annoying things about reverse engineering language models... Different names will be different numbers of tokens, different prompts will have the relevant tokens at different positions, different prompts will have different total numbers of tokens, etc. Language models often devote significant amounts of parameters in early layers to convert inputs from tokens to a more sensible internal format (and do the reverse in later layers). You really, really want to avoid needing to think about tokenization wherever possible when doing exploratory analysis (though, of course, it's relevant later when trying to flesh out your analysis and make it rigorous!). TransformerBridge comes with several helper methods to deal with tokens: `to_tokens, to_string, to_str_tokens, to_single_token, get_token_position`
 
 **Exercise:** I recommend using `model.to_str_tokens` to explore how the model tokenizes different strings. In particular, try adding or removing spaces at the start, or changing capitalization - these change tokenization!</details>
 '''
@@ -576,8 +588,8 @@ r'''
 ### Exercise - implement the performance evaluation function
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵🔵⚪
+> Difficulty: 3
+> Importance: 4
 > 
 > You should spend up to 10-15 minutes on this exercise.
 > It's important to understand exactly what this function is computing, and why it matters.
@@ -950,8 +962,8 @@ r'''
 ### Exercise - implement `residual_stack_to_logit_diff`
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 3
+> Importance: 3
 > 
 > You should spend up to 10-15 minutes on this exercise.
 > Again, make sure you understand what the output of this function represents.
@@ -1552,15 +1564,15 @@ r'''
 ### Exercise - create a metric
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 2
+> Importance: 3
 > 
 > You should spend up to ~10 minutes on this exercise.
 > ```
 
 Fill in the function `ioi_metric` below, to create the required metric. Note that we can afford to use default arguments in this function, because we'll be using the same dataset for this whole section.
 
-**Important note** - this function needs to return a scalar tensor, rather than a float. If not, then some of the patching functions later on won't work. The type signature of this is `Float[Tensor, ""]`.
+**Important note** - this function needs to return a scalar tensor (0-dimensional, i.e. with no batch dimension), rather than a float. If not, then some of the patching functions later on won't work. The type signature of this is `Float[Tensor, ""]`.
 
 **Second important note** - we've defined this to be 0 when performance is the same as on corrupted input, and 1 when it's the same as on clean input. This is because we're performing a **denoising algorithm**; we're looking for activations which are sufficient for recovering a model's performance (i.e. activations which have enough information to recover the correct answer from the corrupted input). Our "null hypothesis" is that the component isn't sufficient, and so patching it by replacing corrupted with clean values doesn't recover any performance. In later sections we'll be doing noising, and we'll define a new metric function for that.
 '''
@@ -1588,9 +1600,11 @@ def ioi_metric(
     # END SOLUTION
 
 
+# HIDE
 t.testing.assert_close(ioi_metric(clean_logits).item(), 1.0)
 t.testing.assert_close(ioi_metric(corrupted_logits).item(), 0.0)
 t.testing.assert_close(ioi_metric((clean_logits + corrupted_logits) / 2).item(), 0.5)
+# END HIDE
 
 # ! CELL TYPE: markdown
 # ! FILTERS: []
@@ -1698,8 +1712,8 @@ r'''
 ### Exercise - implement residual stream patching
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴⚪
-> Importance: 🔵🔵🔵🔵🔵
+> Difficulty: 4
+> Importance: 5
 > 
 > You should spend up to 20-25 minutes on this exercise.
 > 
@@ -1739,7 +1753,7 @@ def patch_residual_component(
 
 
 def get_act_patch_resid_pre(
-    model: HookedTransformer,
+    model: TransformerBridge,
     corrupted_tokens: Int[Tensor, "batch pos"],
     clean_cache: ActivationCache,
     patching_metric: Callable[[Float[Tensor, "batch pos d_vocab"]], float],
@@ -1944,8 +1958,9 @@ def answer_metric(
     logits: Float[Tensor, "batch seq d_vocab"],
     clean_token: Int = clean_token,
     corrupted_token: Int = corrupted_token,
-) -> Float[Tensor, "batch"]:
-    return logits[:, -1, clean_token] - logits[:, -1, corrupted_token]
+) -> Float[Tensor, ""]:
+    # The patching functions need a scalar, so we average over the batch (here just one prompt)
+    return (logits[:, -1, clean_token] - logits[:, -1, corrupted_token]).mean()
 
 act_patch_block_every = patching.get_act_patch_block_every(model, corrupted_tokens, clean_cache, answer_metric)
 
@@ -1985,8 +2000,8 @@ r'''
 ### Exercise (optional) - implement block-level patching
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵⚪⚪⚪
+> Difficulty: 2
+> Importance: 2
 > 
 > You should spend up to ~10 minutes on this exercise.
 > 
@@ -2001,7 +2016,7 @@ If you want, you can implement the `get_act_patch_block_every` function for fun,
 # ! TAGS: []
 
 def get_act_patch_block_every(
-    model: HookedTransformer,
+    model: TransformerBridge,
     corrupted_tokens: Int[Tensor, "batch pos"],
     clean_cache: ActivationCache,
     patching_metric: Callable[[Float[Tensor, "batch pos d_vocab"]], float],
@@ -2179,8 +2194,8 @@ r'''
 ### Exercise - implement attention head output patching
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵🔵⚪
+> Difficulty: 3
+> Importance: 4
 > 
 > You should spend up to 10-15 minutes on this exercise.
 > 
@@ -2228,7 +2243,7 @@ def patch_head_vector(
 
 
 def get_act_patch_attn_head_out_all_pos(
-    model: HookedTransformer,
+    model: TransformerBridge,
     corrupted_tokens: Int[Tensor, "batch pos"],
     clean_cache: ActivationCache,
     patching_metric: Callable,
@@ -2260,6 +2275,7 @@ def get_act_patch_attn_head_out_all_pos(
 
 
 # FILTERS: st,py
+# HIDE
 if MAIN:
     act_patch_attn_head_out_all_pos_own = get_act_patch_attn_head_out_all_pos(
         model, corrupted_tokens, clean_cache, ioi_metric
@@ -2273,6 +2289,7 @@ if MAIN:
         labels={"x": "Head", "y": "Layer"},
         width=600,
     )
+# END HIDE
 # END FILTERS
 
 # FILTERS: ~
@@ -2408,8 +2425,8 @@ r'''
 ### Exercise (optional) - implement patching of every attention head activation
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵⚪⚪⚪
+> Difficulty: 2
+> Importance: 2
 > 
 > You should spend up to ~10 minutes on this exercise.
 > Most code can be copied from the last exercise.
@@ -2442,7 +2459,7 @@ def patch_attn_patterns(
 
 
 def get_act_patch_attn_head_all_pos_every(
-    model: HookedTransformer,
+    model: TransformerBridge,
     corrupted_tokens: Int[Tensor, "batch pos"],
     clean_cache: ActivationCache,
     patching_metric: Callable,
@@ -3027,7 +3044,7 @@ def ioi_metric_2(
     clean_logit_diff: float = ioi_average_logit_diff,
     corrupted_logit_diff: float = abc_average_logit_diff,
     ioi_dataset: IOIDataset = ioi_dataset,
-) -> float:
+) -> Float[Tensor, ""]:
     """
     We calibrate this so that the value is 0 when performance isn't harmed (i.e. same as IOI
     dataset), and -1 when performance has been destroyed (i.e. is same as ABC dataset).
@@ -3184,8 +3201,8 @@ r'''
 ### Exercise - implement path patching to the final residual stream value
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴🔴
-> Importance: 🔵🔵🔵🔵⚪
+> Difficulty: 5
+> Importance: 4
 > 
 > You should spend up to 30-45 minutes on this exercise.
 > Path patching is a very challenging algorithm with many different steps.
@@ -3200,7 +3217,9 @@ Here are a few hints / tips for how to proceed:
 * Split your function up into 3 parts (one for each of the steps above), and write each section one at a time.
 * You'll need a new hook function: one which performs freezing / patching for step 2 of the algorithm.
 * You can reuse a lot of code from your activation patching function.
-* When calling `model.run_with_cache`, you can use the keyword argument `names_filter`, which is a function from name to boolean. If you use this argument, your model will only cache activations with a name which passes this filter (e.g. you can use it like `names_filter = lambda name: name.endswith("q")` to only cache query vectors).
+* When calling `model.run_with_cache`, you can use the keyword argument `names_filter`, which is a function from name to boolean. If you use this argument, your model will only cache the activations whose name passes this filter (e.g. you can use it like `names_filter = lambda name: name.endswith("q")` to only cache query vectors). Two `TransformerBridge` details to be aware of:
+    * The cache can also hold an activation under the bridge's own name for its hook point (e.g. `blocks.0.attn.q.hook_out` alongside `blocks.0.attn.hook_q`), so don't expect its keys to be exactly the names your filter passes (e.g. in an `assert`, or when looping over `cache.keys()`).
+    * Inside a hook function, `hook.name` isn't always the name you added the hook with. For attention hooks like `hook_z`, `hook_q` or `hook_v` it is, but for the residual stream it's the bridge's own name: a hook added at `blocks.11.hook_resid_post` sees `hook.name == "blocks.11.hook_out"` (and `hook_resid_pre` is `blocks.{layer}.hook_in`). A cache made with a function as its `names_filter` (e.g. `lambda name: name == "blocks.11.hook_resid_post"`) only holds the names your function accepts, so `cache["blocks.11.hook_out"]` raises a `KeyError`: index it with the name you asked for (e.g. `utils.get_act_name("resid_post", layer)`) rather than with `hook.name`.
 
 You can also look at the dropdowns to get more hints and guidance (e.g. if you want to start from a function docstring).
 
@@ -3219,7 +3238,7 @@ r'''
 
 ```python
 def get_path_patch_head_to_final_resid_post(
-    model: HookedTransformer,
+    model: TransformerBridge,
     patching_metric: Callable,
     new_dataset: IOIDataset = abc_dataset,
     orig_dataset: IOIDataset = ioi_dataset,
@@ -3252,7 +3271,7 @@ def get_path_patch_head_to_final_resid_post(
 
 ```python
 def get_path_patch_head_to_final_resid_post(
-    model: HookedTransformer,
+    model: TransformerBridge,
     patching_metric: Callable,
     new_dataset: IOIDataset = abc_dataset,
     orig_dataset: IOIDataset = ioi_dataset,
@@ -3339,7 +3358,7 @@ def patch_or_freeze_head_vectors(
 
 
 def get_path_patch_head_to_final_resid_post(
-    model: HookedTransformer,
+    model: TransformerBridge,
     patching_metric: Callable,
     new_dataset: IOIDataset = abc_dataset,
     orig_dataset: IOIDataset = ioi_dataset,
@@ -3534,8 +3553,8 @@ r'''
 ### Exercise - implement path patching from head to head
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 3
+> Importance: 3
 > 
 > You should spend up to 20-25 minutes on this exercise.
 > 
@@ -3581,7 +3600,7 @@ def patch_head_input(
 def get_path_patch_head_to_heads(
     receiver_heads: list[tuple[int, int]],
     receiver_input: str,
-    model: HookedTransformer,
+    model: TransformerBridge,
     patching_metric: Callable,
     new_dataset: IOIDataset = abc_dataset,
     orig_dataset: IOIDataset = ioi_dataset,
@@ -3641,7 +3660,10 @@ def get_path_patch_head_to_heads(
             _, patched_cache = model.run_with_cache(
                 orig_dataset.toks, names_filter=receiver_hook_names_filter, return_type=None
             )
-        assert set(patched_cache.keys()) == set(receiver_hook_names)
+        # the cache can also store an activation under the bridge's own name for its hook point
+        # (e.g. `blocks.7.attn.v.hook_out` alongside `blocks.7.attn.hook_v`), so we check that
+        # our receiver names are a subset of the keys
+        assert set(receiver_hook_names) <= set(patched_cache.keys())
 
         # ========== Step 3 ==========
         # Run on x_orig, patching in the receiver node(s) from the previously cached value
@@ -3664,6 +3686,7 @@ def get_path_patch_head_to_heads(
     # END SOLUTION
 
 
+# HIDE
 model.reset_hooks()
 
 s_inhibition_value_path_patching_results = get_path_patch_head_to_heads(
@@ -3681,6 +3704,7 @@ imshow(
     width=600,
     coloraxis=dict(colorbar_ticksuffix="%"),
 )
+# END HIDE
 
 # FILTERS: ~
 # fig = imshow(
@@ -3754,8 +3778,8 @@ r'''
 ### Exercise - replicate writing direction results
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴⚪
-> Importance: 🔵🔵⚪⚪⚪
+> Difficulty: 4
+> Importance: 2
 > 
 > You should spend up to 20-25 minutes on this exercise.
 > These exercises are much more challenging than they are conceptually important.
@@ -3896,8 +3920,8 @@ r'''
 ### Exercise - replicate copying score results
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴🔴
-> Importance: 🔵🔵⚪⚪⚪
+> Difficulty: 5
+> Importance: 2
 > 
 > You should spend up to 30-40 minutes on this exercise.
 > These exercises are much more challenging than they are conceptually important.
@@ -3936,7 +3960,7 @@ Also, you shouldn't expect to get exactly the same results as the paper (because
 # ! FILTERS: []
 # ! TAGS: []
 
-def get_copying_scores(model: HookedTransformer, k: int = 5, names: list = NAMES) -> Float[Tensor, "2 layer-1 head"]:
+def get_copying_scores(model: TransformerBridge, k: int = 5, names: list = NAMES) -> Float[Tensor, "2 layer_minus_1 head"]:
     """
     Gets copying scores (both positive and negative) as described in page 6 of the IOI paper, for
     every (layer, head) pair in the model.
@@ -3947,17 +3971,18 @@ def get_copying_scores(model: HookedTransformer, k: int = 5, names: list = NAMES
     embedding).
     """
     # EXERCISE
+    # # YOUR CODE HERE - compute `results`, of shape (2, n_layers - 1, n_heads)
     # raise NotImplementedError()
     # END EXERCISE
     # SOLUTION
     results = t.zeros((2, model.cfg.n_layers - 1, model.cfg.n_heads), device=device)
 
     # Define components from our model (for typechecking, and cleaner code)
-    embed: Embed = model.embed
-    mlp0: MLP = model.blocks[0].mlp
-    ln0: LayerNorm = model.blocks[0].ln2
-    unembed: Unembed = model.unembed
-    ln_final: LayerNorm = model.ln_final
+    embed: EmbeddingBridge = model.embed
+    mlp0: MLPBridge = model.blocks[0].mlp
+    ln0: NormalizationBridge = model.blocks[0].ln2
+    unembed: UnembeddingBridge = model.unembed
+    ln_final: NormalizationBridge = model.ln_final
 
     # Get embeddings for the names in our list
     name_tokens: Int[Tensor, "batch 1"] = model.to_tokens(names, prepend_bos=False)
@@ -3990,12 +4015,14 @@ def get_copying_scores(model: HookedTransformer, k: int = 5, names: list = NAMES
 
             # Fill in results
             results[:, layer - 1, head] = t.tensor([in_topk.float().mean(), in_bottomk.float().mean()])
-
-    return results
     # END SOLUTION
+
+    assert results.shape == (2, model.cfg.n_layers - 1, model.cfg.n_heads)
+    return results
 
 
 # FILTERS: st,py
+# HIDE
 if MAIN:
     copying_results = get_copying_scores(model)
 
@@ -4021,6 +4048,7 @@ if MAIN:
                 + [f"[dark_orange bold]{copying_results[i].mean():.2%}"],
             ],
         )
+# END HIDE
 # END FILTERS
 
 # FILTERS: ~
@@ -4140,8 +4168,8 @@ r'''
 ### Exercise - perform head validation
 
 > ```yaml
-> Difficulty: 🔴🔴🔴⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 3
+> Importance: 3
 > 
 > You should spend up to 20-30 minutes on this exercise.
 > Understanding how to identify certain types of heads by their characteristic attention patterns is important.
@@ -4159,18 +4187,19 @@ We've also provided a helper function `generate_repeated_tokens` (which is simil
 # ! TAGS: []
 
 def generate_repeated_tokens(
-    model: HookedTransformer, seq_len: int, batch: int = 1
-) -> Int[Tensor, "batch 2*seq_len"]:
+    model: TransformerBridge, seq_len: int, batch: int = 1
+) -> Int[Tensor, "batch seq_len_x2"]:
     """
     Generates a sequence of repeated random tokens (no start token).
     """
     rep_tokens_half = t.randint(0, model.cfg.d_vocab, (batch, seq_len), dtype=t.int64)
     rep_tokens = t.cat([rep_tokens_half, rep_tokens_half], dim=-1).to(device)
+    assert rep_tokens.shape == (batch, 2 * seq_len)
     return rep_tokens
 
 
 def get_attn_scores(
-    model: HookedTransformer,
+    model: TransformerBridge,
     seq_len: int,
     batch: int,
     head_type: Literal["duplicate", "prev", "induction"],
@@ -4250,9 +4279,11 @@ if MAIN:
 # END HIDE
 
 # FILTERS: st,py
+# HIDE
 if MAIN:
     model.reset_hooks()
     plot_early_head_validation_results()
+# END HIDE
 # END FILTERS
 
 # ! CELL TYPE: code
@@ -4275,7 +4306,7 @@ r'''
 # ! TAGS: []
 
 r'''
-Note - these figures suggest that it would be a useful bit of infrastructure to have a "wiki" for the heads of a model, giving their scores according to some metrics re head functions, like the ones we've seen here. HookedTransformer makes this pretty easy to make, as just changing the name input to `HookedTransformer.from_pretrained` gives a different model but in the same architecture, so the same code should work. If you want to make this, I'd love to see it!
+Note - these figures suggest that it would be a useful bit of infrastructure to have a "wiki" for the heads of a model, giving their scores according to some metrics re head functions, like the ones we've seen here. TransformerLens makes this pretty easy to make, as just changing the name input to `TransformerBridge.boot_transformers` gives a different model but in the same architecture, so the same code should work. If you want to make this, I'd love to see it!
 
 As a proof of concept, [I made a mosaic of all induction heads across the 40 models then in HookedTransformer](https://www.neelnanda.io/mosaic).
 '''
@@ -4388,8 +4419,8 @@ r'''
 ### Exercise - constructing the minimal circuit
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴🔴
-> Importance: 🔵🔵⚪⚪⚪
+> Difficulty: 5
+> Importance: 2
 > 
 > This exercise is expected to take a long time; at least an hour. It is probably the most challenging exercise in this notebook.
 > ```
@@ -4473,7 +4504,7 @@ where `hook_name` can be a string or a filter function mapping strings to boolea
 # SOLUTION
 def get_heads_and_posns_to_keep(
     means_dataset: IOIDataset,
-    model: HookedTransformer,
+    model: TransformerBridge,
     circuit: dict[str, list[tuple[int, int]]],
     seq_pos_to_keep: dict[str, str],
 ) -> dict[int, Bool[Tensor, "batch seq head"]]:
@@ -4527,7 +4558,7 @@ def hook_fn_mask_z(
 
 
 def compute_means_by_template(
-    means_dataset: IOIDataset, model: HookedTransformer
+    means_dataset: IOIDataset, model: TransformerBridge
 ) -> Float[Tensor, "layer batch seq head_idx d_head"]:
     """
     Returns the mean of each head's output over the means dataset. This mean is computed separately
@@ -4559,12 +4590,12 @@ def compute_means_by_template(
 
 # END SOLUTION
 def add_mean_ablation_hook(
-    model: HookedTransformer,
+    model: TransformerBridge,
     means_dataset: IOIDataset,
     circuit: dict[str, list[tuple[int, int]]] = CIRCUIT,
     seq_pos_to_keep: dict[str, str] = SEQ_POS_TO_KEEP,
     is_permanent: bool = True,
-) -> HookedTransformer:
+) -> TransformerBridge:
     """
     Adds a permanent hook to the model, which ablates according to the circuit and seq_pos_to_keep
     dictionaries.
@@ -4606,7 +4637,7 @@ r'''
 ```python
 def compute_means_by_template(
     means_dataset: IOIDataset,
-    model: HookedTransformer
+    model: TransformerBridge
 ) -> Float[Tensor, "layer batch seq head_idx d_head"]:
     \'\'\'
     Returns the mean of each head's output over the means dataset. This mean is
@@ -4618,7 +4649,7 @@ def compute_means_by_template(
 
 def get_heads_and_posns_to_keep(
     means_dataset: IOIDataset,
-    model: HookedTransformer,
+    model: TransformerBridge,
     circuit: dict[str, list[tuple[int, int]]],
     seq_pos_to_keep: dict[str, str],
 ) -> dict[int, Bool[Tensor, "batch seq head"]]:
@@ -4721,8 +4752,8 @@ r'''
 ### Exercise - calculate minimality scores
 
 > ```yaml
-> Difficulty: 🔴🔴🔴🔴🔴
-> Importance: 🔵🔵⚪⚪⚪
+> Difficulty: 5
+> Importance: 2
 > 
 > This exercise is expected to take a long time; at least an hour.
 > It is probably the second most challenging exercise in this notebook.
@@ -4850,7 +4881,7 @@ Now, you should create the `minimality_scores` dictionary, and use the plot func
 # END EXERCISE
 # SOLUTION
 def get_score(
-    model: HookedTransformer,
+    model: TransformerBridge,
     ioi_dataset: IOIDataset,
     abc_dataset: IOIDataset,
     K: set[tuple[int, int]],
@@ -4869,7 +4900,7 @@ def get_score(
 
 
 def get_minimality_score(
-    model: HookedTransformer,
+    model: TransformerBridge,
     ioi_dataset: IOIDataset,
     abc_dataset: IOIDataset,
     v: tuple[int, int],
@@ -4891,7 +4922,7 @@ def get_minimality_score(
 if MAIN:
 
     def get_all_minimality_scores(
-        model: HookedTransformer,
+        model: TransformerBridge,
         ioi_dataset: IOIDataset = ioi_dataset,
         abc_dataset: IOIDataset = abc_dataset,
         k_for_each_component: dict = K_FOR_EACH_COMPONENT,
@@ -4940,7 +4971,7 @@ r'''
 
 ```python
 def get_score(
-    model: HookedTransformer,
+    model: TransformerBridge,
     ioi_dataset: IOIDataset,
     abc_dataset: IOIDataset,
     K: set[tuple[int, int]],
@@ -4954,7 +4985,7 @@ def get_score(
 
 
 def get_minimality_score(
-    model: HookedTransformer,
+    model: TransformerBridge,
     ioi_dataset: IOIDataset,
     abc_dataset: IOIDataset,
     v: tuple[int, int],
@@ -4970,7 +5001,7 @@ def get_minimality_score(
 
 
 def get_all_minimality_scores(
-    model: HookedTransformer,
+    model: TransformerBridge,
     ioi_dataset: IOIDataset = ioi_dataset,
     abc_dataset: IOIDataset = abc_dataset,
     k_for_each_component: dict = K_FOR_EACH_COMPONENT
@@ -5128,8 +5159,8 @@ r'''
 ### Exercise - validate prev token heads via patching
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵⚪⚪⚪
+> Difficulty: 2
+> Importance: 2
 > 
 > This just involves performing a specific kind of patching, with functions you've already written.
 > ```
@@ -5685,8 +5716,8 @@ r'''
 ### Exercise - decompose S-Inhibition heads
 
 > ```yaml
-> Difficulty: 🔴🔴⚪⚪⚪
-> Importance: 🔵🔵🔵⚪⚪
+> Difficulty: 2
+> Importance: 3
 > 
 > You should spend up to 10-15 minutes on this exercise.
 > This involves a lot of duplicating code from above.
@@ -5740,6 +5771,7 @@ if MAIN:
             results[i, row, col] = logits_to_ave_logit_diff_2(patched_logits, ioi_dataset)
 # END SOLUTION
 
+# HIDE
 if MAIN:
     imshow(
         (results - results[0, 0, 0]) / results[0, 0, 0],
@@ -5753,6 +5785,7 @@ if MAIN:
         width=1100,
         text_auto=".2f",
     )
+# END HIDE
 
 # FILTERS: ~
 # fig = imshow(

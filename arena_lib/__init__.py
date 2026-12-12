@@ -1,13 +1,14 @@
 """
 Code shared across ARENA chapters. `setup(day)` (here) is the first thing every notebook runs; `arena_lib.testing` has
 the test helpers, `arena_lib.plot` the general plotly helpers, `arena_lib.plotly` more specific plotly plots,
-`arena_lib.circuits_vis` CircuitsVis helpers, `arena_lib.quant` loads models with quantized weights and
-`arena_lib.huggingface` has helpers for HuggingFace models (`forward_to_layer`).
+`arena_lib.circuits_vis` CircuitsVis helpers, `arena_lib.quant` loads models with quantized weights,
+`arena_lib.huggingface` has helpers for HuggingFace models (`forward_to_layer`) and `arena_lib.colab` has Colab's
+"Follow running cell" button.
 
-This file only uses the standard library: on Colab (or for a notebook outside a clone of the repo) the notebook
-downloads it on its own, before anything else exists, and `setup` then fetches the rest of `arena_lib` along with the
-chapter's exercises. In a clone set up by install.sh / install_uv.sh, arena_lib is installed in editable mode
-(`pip install -e .`), so `import arena_lib` just works.
+This file only uses the standard library (plus PyYAML, and python-dotenv if it's installed): on Colab (or for a
+notebook outside a clone of the repo) the notebook downloads it on its own, before anything else exists, and `setup`
+then fetches the rest of `arena_lib` along with the chapter's exercises. In a clone set up by install.sh /
+install_uv.sh, arena_lib is installed in editable mode (`pip install -e .`), so `import arena_lib` just works.
 """
 
 import os
@@ -19,6 +20,7 @@ PACKAGES = "arena_lib/day_packages.generated.json"  # day -> package names (gene
 CONFIG = "infrastructure/core/config.yaml"  # day -> its exercise folder
 SYSTEM_REQUIREMENTS = "infrastructure/core/system_requirements.yaml"  # day -> its API keys
 FILES = (PACKAGES, CONFIG, SYSTEM_REQUIREMENTS, "requirements.txt")  # also fetched with a chapter's exercises
+ENV_TEMPLATE = ".env.example"  # copied to .env (which git ignores) for the student to fill in their keys
 CHAPTERS = {
     "0": "chapter0_fundamentals",
     "1": "chapter1_transformer_interp",
@@ -28,28 +30,44 @@ CHAPTERS = {
 }
 
 
-def _check_not_a_stray_copy() -> None:
+def _use_the_clones_own_copy() -> None:
     """
-    Inside a clone, `arena_lib` must be the clone's own (installed by the install script's `pip install -e .`). If the
-    environment isn't set up, the notebook's first cell fetches main's copy instead (into a temp folder): say so and
-    stop, rather than run main's `setup` against the clone.
+    Inside a clone, `arena_lib` must be the clone's own, not another copy. Two ways it can be another copy:
+    - The environment was set up from a different clone (e.g. a git worktree using the main checkout's .venv, whose
+      `pip install -e .` points at the main checkout). Then load this clone's copy in place of this one, so
+      `import arena_lib` gives the clone's code.
+    - The environment isn't set up, so the notebook's first cell fetched main's copy into a temp folder. Then say so and
+      stop, rather than run main's `setup` against the clone.
     """
+    import importlib.util
     from pathlib import Path
 
+    def clone_of(path: Path) -> Path | None:
+        """The clone of the repo that `path` is in, if any."""
+        for p in (path, *path.parents):
+            if (p / "arena_lib" / "__init__.py").is_file() and any((p / c).is_dir() for c in CHAPTERS.values()):
+                return p
+        return None
+
     here = Path(__file__).resolve()
-    cwd = Path.cwd().resolve()
-    for p in (cwd, *cwd.parents, *here.parents):
-        if (p / "arena_lib" / "__init__.py").is_file() and any((p / c).is_dir() for c in CHAPTERS.values()):
-            if (p / "arena_lib" / "__init__.py").resolve() != here:
-                raise ImportError(
-                    f"This notebook is inside a clone of ARENA_materials ({p}), but its Python environment isn't set "
-                    f"up for it. Run the install script from {p} (./install_uv.sh, or ./install.sh on a GPU pod), then "
-                    f"restart the kernel. (Python loaded arena_lib from {here} instead of the clone's own copy.)"
-                )
-            return
+    clone = clone_of(Path.cwd().resolve())
+    if clone is None or (clone / "arena_lib" / "__init__.py").resolve() == here:
+        return
+    if clone_of(here.parent) is None:
+        raise ImportError(
+            f"This notebook is inside a clone of ARENA_materials ({clone}), but its Python environment isn't set "
+            f"up for it. Run the install script from {clone} (./install_uv.sh, or ./install.sh on a GPU pod), then "
+            f"restart the kernel. (Python loaded arena_lib from {here} instead of the clone's own copy.)"
+        )
+    # Replacing the entry in sys.modules makes the running `import arena_lib` return the clone's copy
+    init = clone / "arena_lib" / "__init__.py"
+    spec = importlib.util.spec_from_file_location(__name__, init, submodule_search_locations=[str(init.parent)])
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[__name__] = module
+    spec.loader.exec_module(module)
 
 
-_check_not_a_stray_copy()
+_use_the_clones_own_copy()
 
 
 def setup(day: str, ref: str | None = None):
@@ -57,13 +75,21 @@ def setup(day: str, ref: str | None = None):
     Get day `day` (e.g. "1.3.2") ready to run, and return `(exercises_dir, section_dir)`.
 
     - Inside a clone of the repo: uses the clone (nothing is downloaded). Puts `{chapter}/exercises` and the repo root
-      on `sys.path`. (Importing a downloaded copy of this file inside a clone raises: see `_check_not_a_stray_copy`.)
+      on `sys.path`. (If `arena_lib` was installed from another clone, this clone's copy is used: see
+      `_use_the_clones_own_copy`.)
     - Anywhere else (Colab, or a lone notebook): downloads `{chapter}/exercises/` and `arena_lib/` at commit or branch
       `ref` (default: $ARENA_REF, else "main") into /content on Colab or the current folder, and changes into
       `{chapter}/exercises` (every time, so a restarted kernel ends up in the same folder as the first run).
-    - On Colab, also installs the packages the day imports that Colab doesn't already have, and loads its API keys
-      from Colab's secrets. The packages are listed in `arena_lib/day_packages.generated.json` (generated from the
-      day's imports), at the versions in `requirements.txt`; the keys come from `system_requirements.yaml`.
+    - Loads API keys into `os.environ`: everything in `ARENA_materials/.env` (and in `{chapter}/exercises/.env`, the
+      older place for it), then on Colab the day's keys from Colab's secrets, re-read on every run and beating values
+      already set (so re-running picks up a fixed key). If a key the day requires (per `system_requirements.yaml`) is
+      still missing, it warns (not fails) with how to add it. Silent if all are there.
+    - On Colab, also installs the packages the day imports that Colab doesn't already have. They're listed in
+      `arena_lib/day_packages.generated.json` (generated from the day's imports), at the versions in
+      `requirements.txt`. Last, it shows the "Follow running cell" button (`arena_lib.colab`) under the cell.
+    - Anywhere else, checks those packages against `requirements.txt` instead, and warns (printing what's installed,
+      what `requirements.txt` asks for, and how to fix it) if they don't match, e.g. after a `git pull` that changed
+      `requirements.txt` without re-running the install script. Silent if they all match.
     """
     import json
     from pathlib import Path
@@ -94,12 +120,31 @@ def setup(day: str, ref: str | None = None):
     import yaml  # Colab has PyYAML; locally it's in requirements.txt
 
     section = yaml.safe_load((root / CONFIG).read_text())["conversion_map"][day]["exercise_dir"]
+    packages = json.loads((root / PACKAGES).read_text())[day]
     if in_colab:
-        packages = json.loads((root / PACKAGES).read_text())[day]
         _install(_requirement_specs(root / "requirements.txt", packages))
-        entry = yaml.safe_load((root / SYSTEM_REQUIREMENTS).read_text()).get(day) or {}
-        keys = [k for k in entry.get("keys", []) if isinstance(k, dict) and k.get("env")]
-        _load_keys({k["env"]: bool(k.get("required")) for k in keys})
+    # Colab-only extras (gen_days.py's EXTRA, e.g. [3.3]'s pyngrok) have no requirements.txt line, so aren't checked
+    else:
+        try:
+            if problems := _version_problems(_requirement_specs(root / "requirements.txt", packages, listed_only=True)):
+                _warn_version_problems(problems, day, root)
+        except Exception:  # noqa: BLE001, S110 - only a warning: never let checking stop the notebook
+            pass
+    entry = yaml.safe_load((root / SYSTEM_REQUIREMENTS).read_text()).get(day) or {}
+    keys = [k for k in entry.get("keys", []) if isinstance(k, dict) and k.get("env")]
+    # .env files in the folders above count too (e.g. the main checkout's, for a worktree inside it): farthest first
+    parent_env_files = [f for p in reversed(root.parents) for f in (p / ".env", p / chapter / "exercises" / ".env")]
+    _load_keys(
+        keys,
+        env_file=root / ".env",
+        old_env_file=exercises_dir / ".env",
+        in_colab=in_colab,
+        parent_env_files=parent_env_files,
+    )
+    if in_colab:
+        from arena_lib.colab import follow_button
+
+        follow_button()
     if not (root / "infrastructure" / "chapters").is_dir():
         # A downloaded copy (Colab, a lone notebook), not a clone: run from {chapter}/exercises, on the first run and
         # also after a kernel restart (which finds the copy already there and starts back in its parent folder)
@@ -120,13 +165,15 @@ def _download(root, chapter: str, ref: str) -> None:
             rel = name.removeprefix(f"{top}/")
             if rel.startswith("arena_lib/tests/"):  # arena_lib's own unit tests: notebooks don't need them
                 continue
-            if (rel.startswith((f"{chapter}/exercises/", "arena_lib/")) or rel in FILES) and not name.endswith("/"):
+            wanted = rel.startswith((f"{chapter}/exercises/", "arena_lib/")) or rel in (*FILES, ENV_TEMPLATE)
+            if wanted and not name.endswith("/"):
                 (root / rel).parent.mkdir(parents=True, exist_ok=True)
                 (root / rel).write_bytes(zf.read(name))
 
 
-def _requirement_specs(requirements_txt, names: list[str]) -> list[str]:
-    """Each package's line in requirements.txt (its version, extras, git URL or platform marker), or just its name"""
+def _requirement_specs(requirements_txt, names: list[str], listed_only: bool = False) -> list[str]:
+    """Each package's line in requirements.txt (its version, extras, git URL or platform marker), or just its name if it
+    has none. With `listed_only`, packages without a line are left out instead."""
     import re
 
     norm = lambda n: re.sub(r"[-_.]+", "-", n).lower()
@@ -141,7 +188,32 @@ def _requirement_specs(requirements_txt, names: list[str]) -> list[str]:
         else:
             name = re.split(r"[\s\[<>=!~;@]", line)[0]
         lines[norm(name)] = line
+    if listed_only:
+        return [lines[norm(n)] for n in names if norm(n) in lines]
     return [lines.get(norm(n), n) for n in names]
+
+
+def _matches_git_url(dist, url: str) -> bool:
+    import json
+    from urllib.parse import parse_qs, unquote, urlsplit
+
+    parts = urlsplit(url.removeprefix("git+"))
+    path, separator, ref = parts.path.rpartition("@")
+    repo = parts._replace(path=path if separator else parts.path, fragment="").geturl()
+    revision = unquote(ref) if separator else None
+    subdirectory = parse_qs(parts.fragment).get("subdirectory", [None])[0]
+    try:
+        origin = json.loads(dist.read_text("direct_url.json") or "{}")
+        vcs = origin["vcs_info"]
+        return (
+            origin["url"] == repo
+            and origin.get("subdirectory") == subdirectory
+            and vcs["vcs"] == "git"
+            and bool(vcs["commit_id"])
+            and revision in (vcs.get("requested_revision"), vcs["commit_id"])
+        )
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 def _install(specs: list[str]) -> None:
@@ -152,34 +224,193 @@ def _install(specs: list[str]) -> None:
     from packaging.requirements import Requirement  # Colab always has packaging
 
     missing = []
+    git_specs = []  # Git requirements installed from a different ref (pip keeps a same-version checkout)
     for spec in specs:
         req = Requirement(spec)
         if req.marker and not req.marker.evaluate():
             continue
         try:
-            version = metadata.version(req.name)
+            dist = metadata.distribution(req.name)
         except metadata.PackageNotFoundError:
             missing.append(spec)
             continue
-        if req.url is None and req.specifier and not req.specifier.contains(version, prereleases=True):
+        if req.url and req.url.startswith("git+"):
+            if not _matches_git_url(dist, req.url):
+                missing.append(spec)
+                git_specs.append((spec, req))
+        elif req.url is None and req.specifier and not req.specifier.contains(dist.version, prereleases=True):
             missing.append(spec)
     if not missing:
         return
     print("Installing:", " ".join(missing))
     if os.environ.get("ARENA_DRY_RUN"):  # tests: report, don't install
         return
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", *missing])
+    pip = [sys.executable, "-m", "pip", "install", "-q"]
+    subprocess.check_call([*pip, *missing])
+    # pip can resolve a Git requirement's dependencies yet keep an older checkout with the same version.
+    reinstall = [
+        spec
+        for spec, req in git_specs
+        if not _matches_git_url(metadata.distribution(req.name), req.url)
+    ]
+    if reinstall:
+        subprocess.check_call([*pip, "--force-reinstall", "--no-deps", *reinstall])
 
 
-def _load_keys(keys: dict[str, bool]) -> None:
-    """Copy each key (name -> whether the day requires it) from Colab's secrets into the environment."""
-    from google.colab import userdata
 
-    for name, required in keys.items():
-        if os.environ.get(name):
-            continue
+def _version_problems(specs: list[str]) -> list[str]:
+    """For each of `specs` (requirements.txt lines) the environment doesn't satisfy: what's installed and what the line
+    asks for. A package from git must come from the same repo and, if the line names one, the same tag or branch
+    (installers record it in the package's direct_url.json). Empty if everything matches, or if `packaging` (which
+    install_uv.sh installs) isn't there to check with."""
+    try:
+        import packaging.requirements  # noqa: F401
+    except ImportError:
+        return []
+    problems = []
+    for spec in specs:
         try:
-            os.environ[name] = userdata.get(name)
-        except Exception:
-            consequence = "calls that need it won't work" if required else "it's optional today"
-            print(f"No {name} in Colab's secrets (key icon in the left sidebar): {consequence}.")
+            if problem := _version_problem(spec):
+                problems.append(problem)
+        except Exception:  # noqa: BLE001, S112 - e.g. a malformed direct_url.json: skip it, never stop setup
+            continue
+    return problems
+
+
+def _version_problem(spec: str) -> str | None:
+    """`_version_problems` for one requirements.txt line: what's wrong, or None if it's satisfied."""
+    import json
+    from importlib import metadata
+
+    from packaging.requirements import InvalidRequirement, Requirement
+
+    def repo(url: str) -> str:
+        return url.lower().removeprefix("git+").removesuffix("/").removesuffix(".git")
+
+    try:
+        req = Requirement(spec)
+    except InvalidRequirement:
+        return None
+    if req.marker and not req.marker.evaluate():
+        return None
+    try:
+        dist = metadata.distribution(req.name)
+    except metadata.PackageNotFoundError:
+        return f"{req.name}: not installed. requirements.txt has: {spec}"
+    installed = dist.version
+    if req.url and req.url.startswith("git+"):
+        want_repo, _, want_ref = req.url.removeprefix("git+").partition("@")
+        direct = json.loads(dist.read_text("direct_url.json") or "{}")
+        got_repo, got_ref = direct.get("url", ""), direct.get("vcs_info", {}).get("requested_revision")
+        if not got_repo:
+            return f"{req.name}: {installed} is installed from a package index, not git. requirements.txt has: {spec}"
+        if repo(got_repo) != repo(want_repo) or (want_ref and got_ref != want_ref):
+            got = got_repo + (f"@{got_ref}" if got_ref else "")
+            return f"{req.name}: {installed} is installed from {got}. requirements.txt has: {spec}"
+    elif req.specifier and not req.specifier.contains(installed, prereleases=True):
+        return f"{req.name}: {installed} is installed. requirements.txt has: {spec}"
+    return None
+
+
+def _warn_version_problems(problems: list[str], day: str, root) -> None:
+    """Print (to stderr, so notebooks show it in red) the mismatches `_version_problems` found, and how to fix them."""
+    clone = (root / "infrastructure" / "chapters").is_dir()
+    lines = [f"WARNING: this Python environment doesn't match requirements.txt for [{day}]:"]
+    lines += [f"  - {problem}" for problem in problems]
+    lines.append("The exercises may fail, or give results that differ from the solutions, until these match.")
+    lines.append("To fix it:")
+    if clone:
+        lines.append(f"  - re-run the install script from {root} (./install_uv.sh, or ./install.sh), with the same "
+                     "--platform as the first time, then restart the kernel;")
+        lines.append("  - or, if you set this environment up yourself, install the requirements into it:")
+    else:
+        lines.append("  - install the requirements into this environment:")
+    lines.append(f'      "{sys.executable}" -m pip install -r "{root / "requirements.txt"}"')
+    lines.append("    then restart the kernel.")
+    if any(p.startswith("transformer_lens: 3.") for p in problems):
+        lines.append("To keep using TransformerLens 3 instead, switch to the pre-tl4 branch, which has the course "
+                     "from before the move to TransformerLens 4: "
+                     "https://github.com/ARENA-education/ARENA_materials/tree/pre-tl4")
+    print("\n".join(lines), file=sys.stderr)
+
+
+def _load_keys(keys: list[dict], env_file, old_env_file, in_colab: bool, parent_env_files=()) -> None:
+    """
+    Load API keys into the environment: all of `parent_env_files`, `env_file` and `old_env_file` (those that exist, in
+    that order, so a later file's value wins; `parent_env_files` are the .env files in the folders above the repo,
+    farthest first, so a git worktree inside the main checkout picks up the main checkout's keys), then on Colab each of
+    `keys` (`system_requirements.yaml` entries with an `env`) from Colab's secrets. Each source is re-read on every run
+    and beats a value already set, so a key the student just fixed replaces a stale one when they re-run the cell.
+    Empty values, and the template's dummy ones (ending in "..."), are skipped. Outside Colab, a day with keys first
+    creates `env_file` from the template next to it, all commented out, for the student to fill in.
+    Silent if every required key is there; otherwise one warning (not an error, so the student can carry on until a
+    cell needs the key) saying how to add it and to re-run the cell.
+    """
+    import warnings
+
+    import shutil
+
+    template = env_file.with_name(ENV_TEMPLATE)
+    if keys and not in_colab and not env_file.exists() and template.is_file():
+        shutil.copyfile(template, env_file)
+    try:
+        from dotenv import dotenv_values  # python-dotenv, in requirements.txt (Colab may not have it)
+    except ImportError:
+        dotenv_values = None
+    dummies = set()
+    for path in (*parent_env_files, env_file, old_env_file):  # last loaded wins: nearer files beat farther ones
+        if dotenv_values and path.is_file():
+            for name, value in dotenv_values(path).items():
+                if value and value.endswith("..."):
+                    dummies.add(name)  # uncommented, but still the template's dummy value
+                elif value:  # an empty value doesn't wipe out a key set elsewhere (e.g. exported in the shell)
+                    os.environ[name] = value
+
+    errors = {}
+    if in_colab:
+        from google.colab import userdata
+
+        for key in keys:
+            try:
+                value = userdata.get(key["env"])
+            except Exception as e:  # SecretNotFoundError, NotebookAccessError, TimeoutException
+                errors[key["env"]] = type(e).__name__
+                continue
+            if value:  # an empty secret counts as missing
+                os.environ[key["env"]] = value
+
+    missing = [k for k in keys if not os.environ.get(k["env"])]
+    for key in missing:
+        if not key.get("required"):
+            print(f"No {key['env']} set: it's optional today ({key['for']}).")
+    missing = [k for k in missing if k.get("required")]
+    if not missing:
+        return
+    lines = []
+    for key in missing:
+        line = f"  - {key['env']} ({key['name']}, for {key['for']})"
+        if errors.get(key["env"]) == "NotebookAccessError":
+            line += ': already in your secrets, but its "Notebook access" toggle is off'
+        elif key["env"] in dummies:
+            line += f": still the dummy value from the template in {env_file}"
+        lines.append(line)
+    if in_colab:
+        how = (
+            "To add one: click the 🔑 icon in Colab's left sidebar, then \"Add new secret\", name it exactly as "
+            'above, paste your key as the value and switch on "Notebook access".'
+        )
+    else:
+        how = (
+            f"To add one: open {env_file}, uncomment its line (delete the \"# \") and replace the dummy value with "
+            f"your key, e.g. {missing[0]['env']}=<your key>. (No such file? Create it with that line. A .env in a "
+            "folder above the repo works too.)"
+        )
+    message = (
+        "\n\nMissing API key(s) needed today:\n"
+        + "\n".join(lines)
+        + f"\n{how} Then RE-RUN THIS CELL.\n"
+        "You can carry on until then, but cells that need the key will fail.\n"
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("always")  # warn on every re-run, not just the first
+        warnings.warn(message, stacklevel=3)
